@@ -3,16 +3,13 @@ import OpenAI from 'openai';
 
 export function activate(context: vscode.ExtensionContext) {
 
-    // 1. Retrieve the API Key from Environment or Settings
     const apiKey = process.env.lobhas_code_agent || vscode.workspace.getConfiguration('llamaAgent').get<string>('apiKey');
 
-    // 2. Initialize the OpenAI Client configured for Groq
     const groq = new OpenAI({
         baseURL: 'https://api.groq.com/openai/v1',
         apiKey: apiKey || ''
     });
 
-    // 3. Define the Chat Request Handler
     const handler: vscode.ChatRequestHandler = async (
         request: vscode.ChatRequest,
         context: vscode.ChatContext,
@@ -21,42 +18,46 @@ export function activate(context: vscode.ExtensionContext) {
     ) => {
 
         if (!apiKey) {
-            stream.markdown('❌ **Error:** Groq API Key not found! Please check your `lobhas_code_agent` environment variable or extension settings.');
+            stream.markdown('❌ **Error:** Groq API Key not found! Check `lobhas_code_agent` environment variable.');
             return;
         }
 
         try {
-            // Show a progress status message
-            stream.progress("Llama 3 is generating response...");
+            stream.progress("Llama 3 is writing code directly into your editor...");
 
-            // Call Groq API with streaming enabled
-            const responseStream = await groq.chat.completions.create({
+            // Get active editor
+            const editor = vscode.window.activeTextEditor;
+
+            const response = await groq.chat.completions.create({
                 model: 'llama-3.1-8b-instant',
                 messages: [
                     {
                         role: 'system',
-                        content: `You are an expert AI coding assistant. 
-Follow these constraints strictly:
-1. Output ONLY the raw code required for the active file.
-2. DO NOT include markdown code block syntax (like \`\`\`python or \`\`\`).
-3. DO NOT include explanations, installation steps, terminal commands, or conversational text.
-4. If writing web server code (like Flask), write it in a clean, self-contained single-file manner (e.g., using render_template_string instead of requiring external folders, unless instructed otherwise).`
+                        content: `You are an expert AI coding assistant. Output ONLY raw executable code. DO NOT include markdown formatting or explanations.`
                     },
                     {
                         role: 'user',
                         content: request.prompt
                     }
                 ],
-                temperature: 0.2,
-                stream: true // Stream tokens directly into VS Code chat
+                temperature: 0.2
             });
 
-            // Stream response chunks live into the VS Code Chat panel
-            for await (const chunk of responseStream) {
-                const content = chunk.choices[0]?.delta?.content || '';
-                if (content) {
-                    stream.markdown(content);
-                }
+            const generatedCode = response.choices[0].message.content || '';
+
+            // 1. Insert code directly into the active editor
+            if (editor) {
+                await editor.edit(editBuilder => {
+                    if (editor.selection.isEmpty) {
+                        editBuilder.insert(editor.selection.active, generatedCode);
+                    } else {
+                        editBuilder.replace(editor.selection, generatedCode);
+                    }
+                });
+                stream.markdown('✅ Code inserted directly into active file!');
+            } else {
+                // Fallback to chat output if no file is focused
+                stream.markdown('```python\n' + generatedCode + '\n```');
             }
 
         } catch (error: any) {
@@ -64,9 +65,7 @@ Follow these constraints strictly:
         }
     };
 
-    // 4. Register the Chat Participant with the ID from package.json
     const agent = vscode.chat.createChatParticipant('lobhas-code-assistant.chat', handler);
-
     context.subscriptions.push(agent);
 }
 
